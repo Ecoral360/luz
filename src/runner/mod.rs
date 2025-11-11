@@ -1,7 +1,6 @@
 use std::{
     cell::{Ref, RefCell, RefMut},
     collections::HashMap,
-    path::Prefix,
     rc::Rc,
 };
 
@@ -11,7 +10,7 @@ use crate::{
     ast::{Binop, CmpOp, LineInfo, Unop},
     compiler::{
         ctx::{Scope, ScopeRef},
-        instructions::{self, iABC, iABx, iAsBx, isJ, Instruction, MAX_HALF_sBx, MAX_HALF_sJ},
+        instructions::{iABC, iABx, iAsBx, isJ, Instruction, MAX_HALF_sBx, MAX_HALF_sJ},
         opcode::{LuaOpCode, TMcode},
     },
     luz::{
@@ -179,12 +178,12 @@ impl<'a> Runner<'a> {
                     continue;
                 }
                 InstructionResult::Jmp(n) => {
-                    if n == 0 {
-                        Err(self.format_err(
-                            self.pc,
-                            LuzRuntimeError::message("infinite loop").into(),
-                        ))?;
-                    }
+                    // if n == 0 {
+                    //     Err(self.format_err(
+                    //         self.pc,
+                    //         LuzRuntimeError::message("infinite loop").into(),
+                    //     ))?;
+                    // }
                     if n < 0 {
                         self.pc -= n.abs() as usize - 1;
                     } else {
@@ -852,6 +851,7 @@ impl<'a> Runner<'a> {
                     // 1. get les variables locales qui ont une fin et qui sont encore vivantes
                     // 2. close ces variables
                     let sub_scope = self.scope_mut().make_closure(b as usize);
+                    // let sub_scope = Rc::clone(&self.scope().sub_scopes()[b as usize]);
                     let nb_params = sub_scope.borrow().nb_params();
                     self.scope.borrow_mut().set_reg_val(
                         a,
@@ -990,7 +990,12 @@ impl<'a> Runner<'a> {
             Instruction::NOP => unimplemented!(),
             // IGNORE those
             Instruction::LOG(_) => {}
-            Instruction::BREAK => unreachable!("This should not get to runtime"),
+            _ => {
+                unreachable!(
+                    "[pc={}] This should not get to runtime {:?}",
+                    self.pc, instruction
+                )
+            }
         }
         Ok(InstructionResult::Continue)
     }
@@ -1095,5 +1100,9 @@ impl<'a> Runner<'a> {
 
     pub fn set_depth(&mut self, depth: usize) {
         self.depth = depth;
+    }
+
+    pub fn pc(&self) -> usize {
+        self.pc
     }
 }

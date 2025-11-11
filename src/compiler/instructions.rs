@@ -23,9 +23,16 @@ pub enum Instruction {
     iAsBx(iAsBx),
     isJ(isJ),
     iAx(iAx),
-    /// Placeholder instruction that will be replaced with a JMP
+    /// Placeholder instructions that will be replaced with a JMP
     BREAK,
+    TRUE,
+    FALSE,
+    PATCH_IF,
+    PATCH_TO_IF_END,
+    PATCH_TRUE_BR,
+    PATCH_FALSE_BR,
 }
+
 
 impl Instruction {
     pub fn find_inst(op: LuaOpCode, insts: &[Instruction]) -> Option<usize> {
@@ -346,7 +353,7 @@ impl Instruction {
             Instruction::isJ(i_sj) => i_sj.debug(scope, inst_idx),
             Instruction::iAx(i_ax) => i_ax.debug(scope),
             Instruction::LOG(s) => format!("LOG: {}", s),
-            _ => String::from("NOP"),
+            _ => format!("[DEBUG] {:?}", self),
         }
     }
 }
@@ -824,7 +831,13 @@ impl iABC {
                 } else {
                     String::new()
                 };
-                format!("{} ; {} {} {}", self, upval.borrow().name, local.repr(), val)
+                format!(
+                    "{} ; {} {} {}",
+                    self,
+                    upval.borrow().name,
+                    local.repr(),
+                    val
+                )
             }
             LuaOpCode::OP_GETFIELD => {
                 let local = scope.get_const(self.c);

@@ -116,8 +116,11 @@ fn pattern_match(pattern: &str, s: &str) -> Option<(usize, usize)> {
 
 /// Implements the format function from lua's string library
 fn format(formatstring: &[u8], mut args: VecDeque<LuzObj>) -> String {
+    let utf_string = String::from_utf8(formatstring.to_vec()).unwrap();
+
     let mut final_string = String::new();
-    let mut chars = formatstring.iter().map(|c| *c as char).peekable();
+    // let mut chars = formatstring.iter().map(|c| *c as char).peekable();
+    let mut chars = utf_string.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '%' {
             if let Some(&next_c) = chars.peek() {

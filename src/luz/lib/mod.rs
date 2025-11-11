@@ -9,6 +9,7 @@ mod string;
 mod table;
 mod debug;
 mod io;
+mod test;
 
 #[macro_export]
 macro_rules! luz_fn {
@@ -118,14 +119,19 @@ macro_rules! luz_fn {
 
 }
 
+#[macro_export]
+macro_rules! stringify_ident {
+    ($key:ident) => { stringify!($key) };
+    ($key:literal) => { $key };
+}
 
 #[macro_export]
 macro_rules! luz_table {
-    ($($key:ident : $val:expr),* $(,)?) => {{
+    ($($key:tt : $val:expr),* $(,)?) => {{
         #[allow(unused_mut)]
         let mut table = std::collections::HashMap::new();
         {
-            $(table.insert($crate::luz::obj::LuzObj::str(stringify!($key)), $val);)*
+            $(table.insert($crate::luz::obj::LuzObj::str($crate::stringify_ident!($key)), $val);)*
         }
 
         $crate::luz::obj::LuzObj::Table(std::rc::Rc::new(std::cell::RefCell::new($crate::luz::obj::Table::new(table, None))))

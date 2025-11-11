@@ -1,6 +1,8 @@
 -- $Id: testes/closure.lua $
 -- See Copyright Notice in file all.lua
 
+local test = require "luz:test"
+
 print "testing closures"
 
 -- do -- bug in 5.4.7
@@ -25,10 +27,10 @@ local function f(x)
   local dummy = function() return a[A] end
   collectgarbage()
   A = 1; assert(dummy() == a[1]); A = 0;
-  assert(a[1]() == x)
-  assert(a[3]() == x)
+  test.assert.eq(a[1](), x)
+  test.assert.eq(a[3](), x)
   collectgarbage()
-  assert(B.g == 12)
+  test.assert.eq(B.g, 12)
   return a
 end
 
@@ -41,16 +43,16 @@ while x[1] do          -- repeat until GC
   A = A + 1
   break
 end
-assert(a[1]() == 20 + A)
-assert(a[1]() == 30 + A)
-assert(a[2]() == 10 + A)
+test.assert.eq(a[1](), 20 + A)
+test.assert.eq(a[1](), 30 + A)
+test.assert.eq(a[2](), 10 + A)
 collectgarbage()
-assert(a[2]() == 20 + A)
-assert(a[2]() == 30 + A)
-assert(a[3]() == 20 + A)
-assert(a[8]() == 10 + A)
-assert(getmetatable(x).__mode == 'kv')
-assert(B.g == 19)
+test.assert.eq(a[2](), 20 + A)
+test.assert.eq(a[2](), 30 + A)
+test.assert.eq(a[3](), 20 + A)
+test.assert.eq(a[8](), 10 + A)
+test.assert.eq(getmetatable(x).__mode, 'kv')
+test.assert.eq(B.g, 19)
 
 
 -- testing equality
@@ -64,7 +66,7 @@ do
   local function f()
     return a
   end
-  assert(f() == f())
+  test.assert.eq(f(), f())
 end
 
 local a
@@ -75,12 +77,12 @@ for i=1,10 do
   a[i] = {set = function(x) i=x end, get = function () return i end}
   if i == 3 then break end
 end
-assert(a[4] == undef)
+test.assert.eq(a[4], undef)
 a[1].set(10)
-assert(a[2].get() == 2)
+test.assert.eq(a[2].get(), 2)
 a[2].set('a')
-assert(a[3].get() == 3)
-assert(a[2].get() == 'a')
+test.assert.eq(a[3].get(), 3)
+test.assert.eq(a[2].get(), 'a')
 
 a = {}
 local t = {"a", "b"}
@@ -107,15 +109,15 @@ for i=1,3 do
   f = function () return i end
   break
 end
-assert(f() == 1)
+test.assert.eq(f(), 1)
 
 for k = 1, #t do
   local v = t[k]
   f = function () return k, v end
   break
 end
-assert(({f()})[1] == 1)
-assert(({f()})[2] == "a")
+test.assert.eq(({f()})[1], 1)
+test.assert.eq(({f()})[2], "a")
 
 
 -- testing closure x break x return x errors
@@ -143,14 +145,14 @@ end
 
 for i=1,3 do
   f(i)
-  assert(b('get') == 'xuxu')
-  b('set', 10); assert(b('get') == 10+i)
+  test.assert.eq(b('get'), 'xuxu')
+  b('set', 10); test.assert.eq(b('get'), 10+i)
   b = nil
 end
 
 pcall(f, 4);
-assert(b('get') == 'xuxu')
-b('set', 10); assert(b('get') == 14)
+test.assert.eq(b('get'), 'xuxu')
+b('set', 10); test.assert.eq(b('get'), 14)
 
 local y, w
 -- testing multi-level closure
@@ -162,7 +164,7 @@ end
 
 y = f(10)
 w = 1.345
-assert(y(20)(30) == 60+w)
+test.assert.eq(y(20)(30) == 60+w)
 
 
 -- testing closures x break

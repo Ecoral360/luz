@@ -108,18 +108,19 @@ impl<'a> Compiler<'a> {
         &mut self,
         ctx: &mut CompilerCtx,
         exp: &ExpNode,
+        is_last: bool,
     ) -> Result<(Vec<Instruction>, Vec<(u32, Option<bool>, LogicCmpOp)>), LuzError> {
         let nb_inst_before = ctx.scope().instructions().len();
         let to_be_closed = ctx.get_or_push_free_register();
 
-        let mut jmps = vec![];
+        let jmps = vec![];
         let reg = match exp.normalize() {
             // ExpNode::LogicCmpOp { .. } => {
             //     jmps = self.visit_inner_logicop(ctx, exp.normalize(), 1)?;
             //     ctx.get_or_push_free_register()
             // }
             ExpNode::LogicCmpOp { .. } => {
-                self.visit_inner_logicop2(ctx, exp.normalize(), true)?;
+                self.visit_inner_logicop2(ctx, exp.normalize(), true, is_last)?;
                 ctx.get_or_push_free_register()
             }
             _ if matches!(exp, ExpNode::Unop(op, ..) if *op == Unop::Not) => {
@@ -447,39 +448,79 @@ impl<'a> Compiler<'a> {
         ctx: &mut CompilerCtx,
         exp: &ExpNode,
         apply_not: bool,
-    ) -> Result<u8, LuzError> {
-        let is_not = matches!(exp, ExpNode::Unop(op, ..) if *op == Unop::Not);
-        match exp.normalize() {
+        no_set: bool,
+    ) -> Result<(u8, bool), LuzError> {
+        if let ExpNode::Unop(op, inner_exp) = exp {
+            if *op == Unop::Not {
+                return self.test_exp(ctx, &inner_exp, !apply_not, no_set);
+            }
+        }
+
+        let exp = exp.normalize();
+        match exp {
             ExpNode::CmpOp { .. } => {
                 self.visit_exp(exp, ctx)?;
-                Ok(ctx.get_or_push_free_register())
+                if no_set {
+                    ctx.pop_instruction().unwrap();
+                    ctx.pop_instruction().unwrap();
+                    ctx.pop_instruction().unwrap();
+                    {
+                        let mut scope_mut = ctx.scope_mut();
+                        let inst = scope_mut.instructions_mut().last_mut().unwrap();
+                        inst.set_k(!apply_not);
+                    }
+                    Ok((ctx.get_or_push_free_register(), true))
+                } else {
+                    Ok((ctx.get_or_push_free_register(), false))
+                }
             }
             ExpNode::Name(name) => {
                 let val_reg = self.load_exp(ctx, exp)?;
                 let reg = ctx.get_or_push_free_register();
-                if is_not {
+                if no_set {
                     ctx.push_inst(Instruction::op_test(val_reg, !apply_not));
-                    ctx.push_inst(Instruction::op_jmp(1));
-                    ctx.push_inst(Instruction::op_lfalseskip(val_reg));
-                    ctx.push_inst(Instruction::op_loadtrue(val_reg));
+                    // ctx.push_inst(Instruction::op_jmp(1));
+                    // ctx.push_inst(Instruction::op_lfalseskip(val_reg));
+                    // ctx.push_inst(Instruction::op_loadtrue(val_reg));
+                    Ok((reg, true))
                 } else {
-                    ctx.push_inst(Instruction::op_testset(reg, val_reg, !(is_not ^ apply_not)));
+                    ctx.push_inst(Instruction::op_testset(reg, val_reg, !apply_not));
+                    Ok((reg, false))
                 }
-                Ok(reg)
             }
-            _ => {
-                self.visit_exp(exp, ctx)?;
-                if let Some(inst) = ctx.instructions().last_mut() {
-                    if matches!(inst.op(), LuaOpCode::OP_TEST | LuaOpCode::OP_TESTSET) {
-                        if is_not ^ apply_not {
-                            inst.set_k(!inst.k().unwrap());
+            ExpNode::LogicCmpOp { .. } => {
+                self.visit_inner_logicop3(ctx, exp, 1, apply_not)?;
+                {
+                    let mut scope_mut = ctx.scope_mut();
+                    let last = scope_mut.instructions().last().unwrap().clone();
+                    if last == Instruction::TRUE || last.op() == LuaOpCode::OP_JMP {
+                        scope_mut.instructions_mut().pop();
+                    }
+                    if let Some(inst) = scope_mut.instructions_mut().last_mut() {
+                        if inst.op().is_test() {
+                            if apply_not {
+                                inst.set_k(!inst.k().unwrap());
+                            }
                         }
-                        return Ok(ctx.get_or_push_free_register());
                     }
                 }
                 let reg = ctx.get_or_push_free_register();
-                ctx.push_inst(Instruction::op_test(reg, !(is_not ^ apply_not)));
-                Ok(reg)
+                Ok((reg, false))
+            }
+            _ => {
+                let new_ctx = &mut ctx.new_with(CompilerCtxBuilder::default().nb_expected(2));
+                self.visit_exp(exp, new_ctx)?;
+                if let Some(inst) = ctx.instructions().last_mut() {
+                    if inst.op().is_test() {
+                        if apply_not {
+                            inst.set_k(!inst.k().unwrap());
+                        }
+                        return Ok((ctx.get_or_push_free_register(), false));
+                    }
+                }
+                let reg = ctx.get_or_push_free_register();
+                ctx.push_inst(Instruction::op_test(reg, !apply_not));
+                Ok((reg, false))
             }
         }
     }
@@ -668,117 +709,200 @@ impl<'a> Compiler<'a> {
             else_br,
         } = if_stat;
 
-        let before_inst = ctx.instructions_len();
-        let mut branches = vec![];
+        let before_len = ctx.instructions_len();
 
-        let cond = self.collect_insts_and_rollback_cond(ctx, cond)?;
+        let cond = self.test_exp(ctx, cond, true, true)?;
+        ctx.push_inst(Instruction::PATCH_IF);
 
-        let then_instrs = self.collect_insts_and_rollback_stat(ctx, then_br)?;
-        branches.push((cond, then_instrs));
-
-        for (cond, elseif_br) in elseif_brs {
-            let cond_br = self.collect_insts_and_rollback_cond(ctx, cond)?;
-            let br = self.collect_insts_and_rollback_stat(ctx, elseif_br)?;
-            branches.push((cond_br, br));
+        for stat in then_br {
+            self.visit_stat(stat, ctx)?;
         }
 
-        let else_instrs = if let Some(else_br) = else_br {
-            let else_instrs = self.collect_insts_and_rollback_stat(ctx, else_br)?;
-            else_instrs
-        } else {
-            vec![]
-        };
+        for (elseif_cond, elseif_br) in elseif_brs {
+            ctx.push_inst(Instruction::PATCH_TO_IF_END);
+            let cond = self.test_exp(ctx, elseif_cond, true, true)?;
+            ctx.push_inst(Instruction::PATCH_IF);
 
-        let if_len = branches.iter().fold(0, |acc, ((cond, _jmps), br)| {
-            acc + cond.len() + br.len() + 1
-        });
-
-        let to_end_jmp = if_len + else_instrs.len();
-
-        let else_len = else_instrs.len();
-
-        let nb_branches = branches.len();
-
-        let (insts, chunks) = branches.into_iter().rfold(
-            (vec![], vec![]),
-            |(mut insts, mut chunks), ((cond, jmps), branch)| {
-                let len_before = insts.len();
-                for inst in cond {
-                    insts.push(inst);
-                }
-
-                let first_jmp = jmps.is_empty();
-
-                let offset_to_end = len_before + else_len;
-
-                let do_jmp_to_end = offset_to_end > 0
-                    && (first_jmp
-                        || branch
-                            .last()
-                            .is_some_and(|inst| inst.op() != LuaOpCode::OP_JMP));
-
-                let offset_to_next_branch = branch.len() + do_jmp_to_end as usize;
-
-                if first_jmp {
-                    insts.push(Instruction::op_jmp(offset_to_next_branch as i32));
-                }
-
-                for inst in branch {
-                    insts.push(inst);
-                }
-
-                if do_jmp_to_end {
-                    insts.push(Instruction::op_jmp(offset_to_end as i32));
-                }
-
-                for (idx, (jmp_addr, is_cmp, jmp_op)) in jmps.iter().enumerate() {
-                    let len = insts.len() - 1 + else_len;
-                    let Instruction::isJ(isJ { j, .. }) =
-                        &mut insts[*jmp_addr as usize - before_inst]
-                    else {
-                        unreachable!()
-                    };
-
-                    *j = if *jmp_op == LogicCmpOp::And || idx == jmps.len() - 1 {
-                        let next = jmps[idx + 1..]
-                            .iter()
-                            .find_map(|(idx, _, op)| {
-                                if *op == LogicCmpOp::Or {
-                                    Some(*idx as usize - before_inst)
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or(len);
-                        next as u32 - (*jmp_addr - before_inst as u32) + MAX_HALF_sJ
-                    } else {
-                        jmps[idx + 1].0 - before_inst as u32 - (*jmp_addr - before_inst as u32)
-                            + MAX_HALF_sJ
-                    };
-                }
-
-                chunks.push(insts.len() - len_before);
-                (insts, chunks)
-            },
-        );
-
-        let mut ptr = insts.len();
-        for chunk in chunks.into_iter().rev() {
-            for inst in &insts[ptr - chunk..ptr] {
-                ctx.push_inst(inst.clone());
+            for stat in elseif_br {
+                self.visit_stat(stat, ctx)?;
             }
-            ptr -= chunk;
         }
-        // for inst in insts {
-        //     ctx.push_inst(inst);
-        // }
 
-        for inst in else_instrs {
-            ctx.push_inst(inst);
+        if let Some(else_br) = else_br {
+            ctx.push_inst(Instruction::PATCH_TO_IF_END);
+            for stat in else_br {
+                self.visit_stat(stat, ctx)?;
+            }
+        }
+
+        let end_pos = ctx.instructions_len() - 1;
+        let mut next_cond_pos: Option<usize> = None;
+        let mut next_br_pos: Option<usize> = None;
+
+        let mut scope_mut = ctx.scope_mut();
+        for (pos, inst) in scope_mut.instructions_mut().iter_mut().enumerate().rev() {
+            if pos == before_len {
+                break;
+            }
+            match inst {
+                Instruction::TRUE => {
+                    let next_br_pos = next_br_pos.unwrap();
+                    *inst = Instruction::op_jmp(next_br_pos as i32 - pos as i32);
+                }
+                Instruction::FALSE => {
+                    if let Some(next_cond_pos) = next_cond_pos {
+                        *inst = Instruction::op_jmp(next_cond_pos as i32 - pos as i32);
+                    } else {
+                        *inst = Instruction::op_jmp(end_pos as i32 - pos as i32);
+                    }
+                }
+                Instruction::PATCH_IF => {
+                    if let Some(next_cond_pos) = next_cond_pos {
+                        *inst = Instruction::op_jmp(next_cond_pos as i32 - pos as i32);
+                    } else {
+                        *inst = Instruction::op_jmp(end_pos as i32 - pos as i32);
+                    }
+                    next_br_pos = Some(pos);
+                }
+                Instruction::PATCH_TO_IF_END => {
+                    *inst = Instruction::op_jmp(end_pos as i32 - pos as i32);
+                    next_cond_pos = Some(pos);
+                }
+                _ => {}
+            }
         }
 
         Ok(())
     }
+
+    // fn visit_if(&mut self, ctx: &mut CompilerCtx, if_stat: &IfStat) -> Result<(), LuzError> {
+    //     let IfStat {
+    //         cond,
+    //         then_br,
+    //         elseif_brs,
+    //         else_br,
+    //     } = if_stat;
+    //
+    //     let before_inst = ctx.instructions_len();
+    //     let mut branches = vec![];
+    //
+    //     let cond = self.collect_insts_and_rollback_cond(
+    //         ctx,
+    //         cond,
+    //         elseif_brs.is_empty() && else_br.is_none(),
+    //     )?;
+    //
+    //     let then_instrs = self.collect_insts_and_rollback_stat(ctx, then_br)?;
+    //     branches.push((cond, then_instrs));
+    //
+    //     let nb_elseif_br = elseif_brs.len();
+    //     for (i, (cond, elseif_br)) in elseif_brs.into_iter().enumerate() {
+    //         let cond_br = self.collect_insts_and_rollback_cond(
+    //             ctx,
+    //             cond,
+    //             i + 1 == nb_elseif_br && else_br.is_some(),
+    //         )?;
+    //         let br = self.collect_insts_and_rollback_stat(ctx, elseif_br)?;
+    //         branches.push((cond_br, br));
+    //     }
+    //
+    //     let else_instrs = if let Some(else_br) = else_br {
+    //         let else_instrs = self.collect_insts_and_rollback_stat(ctx, else_br)?;
+    //         else_instrs
+    //     } else {
+    //         vec![]
+    //     };
+    //
+    //     let if_len = branches.iter().fold(0, |acc, ((cond, _jmps), br)| {
+    //         acc + cond.len() + br.len() + 1
+    //     });
+    //
+    //     let to_end_jmp = if_len + else_instrs.len();
+    //
+    //     let else_len = else_instrs.len();
+    //
+    //     let nb_branches = branches.len();
+    //
+    //     let (insts, chunks) = branches.into_iter().rfold(
+    //         (vec![], vec![]),
+    //         |(mut insts, mut chunks), ((cond, jmps), branch)| {
+    //             let len_before = insts.len();
+    //             for inst in cond {
+    //                 insts.push(inst);
+    //             }
+    //
+    //             let first_jmp = jmps.is_empty();
+    //
+    //             let offset_to_end = len_before + else_len;
+    //
+    //             let do_jmp_to_end = offset_to_end > 0
+    //                 && (first_jmp
+    //                     || branch
+    //                         .last()
+    //                         .is_some_and(|inst| inst.op() != LuaOpCode::OP_JMP));
+    //
+    //             let offset_to_next_branch = branch.len() + do_jmp_to_end as usize;
+    //
+    //             if first_jmp {
+    //                 insts.push(Instruction::op_jmp(offset_to_next_branch as i32));
+    //             }
+    //
+    //             for inst in branch {
+    //                 insts.push(inst);
+    //             }
+    //
+    //             if do_jmp_to_end {
+    //                 insts.push(Instruction::op_jmp(offset_to_end as i32));
+    //             }
+    //
+    //             for (idx, (jmp_addr, is_cmp, jmp_op)) in jmps.iter().enumerate() {
+    //                 let len = insts.len() - 1 + else_len;
+    //                 let Instruction::isJ(isJ { j, .. }) =
+    //                     &mut insts[*jmp_addr as usize - before_inst]
+    //                 else {
+    //                     unreachable!()
+    //                 };
+    //
+    //                 *j = if *jmp_op == LogicCmpOp::And || idx == jmps.len() - 1 {
+    //                     let next = jmps[idx + 1..]
+    //                         .iter()
+    //                         .find_map(|(idx, _, op)| {
+    //                             if *op == LogicCmpOp::Or {
+    //                                 Some(*idx as usize - before_inst)
+    //                             } else {
+    //                                 None
+    //                             }
+    //                         })
+    //                         .unwrap_or(len);
+    //                     next as u32 - (*jmp_addr - before_inst as u32) + MAX_HALF_sJ
+    //                 } else {
+    //                     jmps[idx + 1].0 - before_inst as u32 - (*jmp_addr - before_inst as u32)
+    //                         + MAX_HALF_sJ
+    //                 };
+    //             }
+    //
+    //             chunks.push(insts.len() - len_before);
+    //             (insts, chunks)
+    //         },
+    //     );
+    //
+    //     let mut ptr = insts.len();
+    //     for chunk in chunks.into_iter().rev() {
+    //         for inst in &insts[ptr - chunk..ptr] {
+    //             ctx.push_inst(inst.clone());
+    //         }
+    //         ptr -= chunk;
+    //     }
+    //     // for inst in insts {
+    //     //     ctx.push_inst(inst);
+    //     // }
+    //
+    //     for inst in else_instrs {
+    //         ctx.push_inst(inst);
+    //     }
+    //
+    //     Ok(())
+    // }
 
     fn visit_for_range(
         &mut self,
@@ -1013,7 +1137,7 @@ impl<'a> Compiler<'a> {
     fn visit_while(&mut self, ctx: &mut CompilerCtx, stat: &WhileStat) -> Result<(), LuzError> {
         let WhileStat { cond, block } = stat;
 
-        let cond = self.collect_insts_and_rollback_cond(ctx, cond)?;
+        let cond = self.collect_insts_and_rollback_cond(ctx, cond, true)?;
 
         let to_be_closed = ctx.get_or_push_free_register();
         let then_instrs = self.collect_insts_and_rollback_stat(ctx, block)?;
@@ -1157,7 +1281,7 @@ impl<'a> Compiler<'a> {
         }
 
         // self.visit_exp(cond, ctx)?;
-        self.test_exp(ctx, cond, true)?;
+        self.test_exp(ctx, cond, true, true)?;
 
         // match **cond {
         //     ExpNode::CmpOp { .. } | ExpNode::LogicCmpOp { .. } => {
@@ -1189,16 +1313,25 @@ impl<'a> Compiler<'a> {
         let len = ctx.instructions().len();
         let mut has_break = false;
         let mut has_closure = false;
-        for (i, inst) in ctx.instructions()[nb_inst_before..].iter().enumerate() {
-            if inst.op() == LuaOpCode::OP_CLOSURE {
-                has_closure = true;
-                break;
+        {
+            let mut scope_mut = ctx.scope_mut();
+            for (i, inst) in scope_mut.instructions_mut()[nb_inst_before..]
+                .iter()
+                .enumerate()
+            {
+                if inst.op() == LuaOpCode::OP_CLOSURE {
+                    has_closure = true;
+                    break;
+                }
             }
-        }
-        for (i, inst) in ctx.instructions()[nb_inst_before..].iter_mut().enumerate() {
-            if let Instruction::BREAK = inst {
-                has_break = true;
-                *inst = Instruction::op_jmp(len as i32 - i as i32 + has_closure as i32)
+            for (i, inst) in scope_mut.instructions_mut()[nb_inst_before..]
+                .iter_mut()
+                .enumerate()
+            {
+                if let Instruction::BREAK = inst {
+                    has_break = true;
+                    *inst = Instruction::op_jmp(len as i32 - i as i32 + has_closure as i32)
+                }
             }
         }
 
@@ -1211,7 +1344,21 @@ impl<'a> Compiler<'a> {
 
         let diff = nb_inst_before as i32 - ctx.scope().instructions().len() as i32;
 
-        ctx.push_inst(Instruction::op_jmp(diff - 1));
+        let mut insts = ctx.instructions();
+        let Some(inst) = insts.last_mut() else {
+            unreachable!("should not have an empty lhs for repeat until expression");
+        };
+
+        if inst.op() == LuaOpCode::OP_JMP {
+            let mut scope_mut = ctx.scope_mut();
+            scope_mut
+                .instructions_mut()
+                .last_mut()
+                .unwrap()
+                .set_sj((diff + MAX_HALF_sJ as i32) as u32);
+        } else {
+            ctx.push_inst(Instruction::op_jmp(diff - 1));
+        }
 
         if has_break {
             ctx.push_inst(Instruction::op_close(to_be_closed));
@@ -1662,13 +1809,12 @@ impl<'a> Compiler<'a> {
                 self.visit_exp(lhs, ctx)?;
                 let reg = ctx.claim_next_free_register();
                 (Some(reg), reg)
-            }
-            _ => {
-                return Err(LuzError::CompileError(format!(
-                    "This value not supported in comparison: {:?}",
-                    lhs_addr
-                )))
-            }
+            } // _ => {
+              //     return Err(LuzError::CompileError(format!(
+              //         "This value not supported in comparison: {:?}",
+              //         lhs_addr
+              //     )))
+              // }
         };
 
         // if !matches!(rhs.normalize(), ExpNode::Binop { .. }) {
@@ -1913,9 +2059,316 @@ impl<'a> Compiler<'a> {
         };
 
         // let jmps = self.visit_inner_logicop(ctx, exp, 0)?;
-        self.visit_inner_logicop2(ctx, exp, false)?;
+        // self.visit_inner_logicop2(ctx, exp, false, true)?;
+        self.visit_inner_logicop3(ctx, exp, 0, false)?;
 
         Ok(())
+    }
+
+    fn visit_inner_logicop3(
+        &mut self,
+        ctx: &mut CompilerCtx,
+        exp: &ExpNode,
+        depth: usize,
+        apply_not: bool,
+    ) -> Result<bool, LuzError> {
+        let ExpNode::LogicCmpOp { op, lhs, rhs } = exp else {
+            Err(LuzRuntimeError::message(ctx.instructions_to_string()))?;
+            unreachable!()
+        };
+
+        let inverse_test = apply_not ^ matches!(op, LogicCmpOp::And);
+        let jmp_inst = if inverse_test {
+            Instruction::FALSE
+        } else {
+            Instruction::TRUE
+        };
+
+        let nb_expected = ctx.nb_expected();
+        let nb_inst_before = ctx.scope().instructions().len();
+
+        let mut new_ctx = ctx.new_with(CompilerCtxBuilder::default().nb_expected(2));
+
+        let mut post_cmp = vec![];
+
+        let lhs_is_not = matches!(**lhs, ExpNode::Unop(op, ..) if op == Unop::Not);
+        let lhs_test = !(inverse_test || lhs_is_not);
+        let lhs = lhs.normalize();
+        match lhs {
+            ExpNode::LogicCmpOp {
+                op: inner_op,
+                lhs: lhs_lhs,
+                rhs: lhs_rhs,
+                ..
+            } => {
+                let has_cmp = self.visit_inner_logicop3(&mut new_ctx, lhs, depth + 1, apply_not)?;
+                // We pop the LFALSEKIP and LOADTRUE
+                if has_cmp {
+                    post_cmp = vec![
+                        ctx.pop_instruction().unwrap(),
+                        ctx.pop_instruction().unwrap(),
+                    ];
+                    post_cmp.reverse();
+                    ctx.pop_instruction().unwrap();
+                } else {
+                    // ctx.pop_instruction().unwrap();
+                    // ctx.pop_instruction().unwrap();
+                    // ctx.pop_instruction().unwrap();
+                }
+                if !ctx
+                    .instructions()
+                    .get(ctx.instructions_len() - 2)
+                    .is_some_and(|inst| inst.op().is_test())
+                {
+                    ctx.push_inst(jmp_inst.clone());
+                }
+            }
+            ExpNode::Name(ref name) => {
+                let dest = ctx.get_or_push_free_register();
+                let (in_table, src) = ctx.scope_mut().get_reg_or_upvalue(name)?;
+                let val = match src {
+                    RegOrUpvalue::Register(register) => register.addr,
+                    RegOrUpvalue::Upvalue(upvalue) => {
+                        let reg = ctx.get_or_push_free_register();
+                        if in_table {
+                            let name_k = ctx.get_or_add_const(LuzObj::str(name));
+                            ctx.push_inst(Instruction::op_gettabup(
+                                reg,
+                                upvalue.borrow().addr,
+                                name_k as u8,
+                            ));
+                        } else {
+                            ctx.push_inst(Instruction::op_getupval(reg, upvalue.borrow().addr));
+                        }
+                        reg
+                    }
+                };
+                if dest != val {
+                    if lhs_is_not {
+                        ctx.push_inst(Instruction::op_test(val, !lhs_test));
+                        post_cmp = vec![
+                            Instruction::op_lfalseskip(dest),
+                            Instruction::op_loadtrue(dest),
+                        ];
+                    } else {
+                        ctx.push_inst(Instruction::op_testset(dest, val, !lhs_test));
+                    }
+                } else {
+                    ctx.push_inst(Instruction::op_test(dest, !lhs_test));
+                }
+                ctx.push_inst(jmp_inst.clone());
+            }
+            ExpNode::CmpOp { .. } => {
+                self.visit_exp(lhs, &mut new_ctx)?;
+                post_cmp = vec![
+                    ctx.pop_instruction().unwrap(),
+                    ctx.pop_instruction().unwrap(),
+                ];
+                post_cmp.reverse();
+                // pop the jmp
+                ctx.pop_instruction();
+
+                let len = ctx.instructions_len();
+                {
+                    let mut scope_mut = ctx.scope_mut();
+                    let Instruction::iABC(iABC { k, .. }) =
+                        scope_mut.instructions_mut().last_mut().unwrap()
+                    else {
+                        unreachable!();
+                    };
+
+                    if lhs_test {
+                        *k = !*k;
+                    }
+                }
+                ctx.push_inst(jmp_inst.clone());
+            }
+            _ => {
+                self.visit_exp(lhs, &mut new_ctx)?;
+                let lhs_test_addr = ctx.get_or_push_free_register();
+                ctx.push_inst(Instruction::op_test(lhs_test_addr, !lhs_test));
+                ctx.push_inst(jmp_inst.clone());
+            }
+        }
+
+        let rhs_is_not = matches!(**rhs, ExpNode::Unop(op, ..) if op == Unop::Not);
+        let rhs_test = inverse_test || rhs_is_not;
+        let rhs = rhs.normalize();
+        match rhs {
+            ExpNode::CmpOp { .. } => {
+                self.visit_exp(rhs, &mut new_ctx)?;
+
+                post_cmp = vec![
+                    ctx.pop_instruction().unwrap(),
+                    ctx.pop_instruction().unwrap(),
+                ];
+                post_cmp.reverse();
+
+                let len = ctx.instructions_len();
+                {
+                    let mut scope_mut = ctx.scope_mut();
+                    let Instruction::iABC(iABC { k, .. }) =
+                        scope_mut.instructions_mut().get_mut(len - 2).unwrap()
+                    else {
+                        unreachable!();
+                    };
+
+                    if depth != 0 {
+                        if rhs_test {
+                            *k = !*k;
+                        }
+                    }
+                }
+                if depth != 0 {
+                    // pop the jmp
+                    ctx.pop_instruction();
+                    ctx.push_inst(Instruction::TRUE);
+                }
+            }
+            ExpNode::Name(ref name) => {
+                let dest = ctx.get_or_push_free_register();
+                let (in_table, src) = ctx.scope_mut().get_reg_or_upvalue(name)?;
+                let val = match src {
+                    RegOrUpvalue::Register(register) => register.addr,
+                    RegOrUpvalue::Upvalue(upvalue) => {
+                        let reg = ctx.get_or_push_free_register();
+                        if in_table {
+                            let name_k = ctx.get_or_add_const(LuzObj::str(name));
+                            ctx.push_inst(Instruction::op_gettabup(
+                                reg,
+                                upvalue.borrow().addr,
+                                name_k as u8,
+                            ));
+                        } else {
+                            ctx.push_inst(Instruction::op_getupval(reg, upvalue.borrow().addr));
+                        }
+                        reg
+                    }
+                };
+                if dest != val {
+                    if depth != 0 {
+                        if nb_expected == 1 {
+                            ctx.push_inst(Instruction::op_test(val, !rhs_test));
+                        } else {
+                            ctx.push_inst(Instruction::op_testset(dest, val, !rhs_test));
+                        }
+                        ctx.push_inst(Instruction::TRUE);
+                    } else {
+                        if nb_expected != 1 {
+                            ctx.push_inst(Instruction::op_move(dest, val));
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.visit_exp(rhs, &mut new_ctx)?;
+
+                if depth != 0 {
+                    let rhs_last_inst = {
+                        if ctx
+                            .instructions()
+                            .last()
+                            .is_some_and(|inst| inst.op() == LuaOpCode::OP_MOVE)
+                        {
+                            ctx.pop_instruction()
+                        } else {
+                            None
+                        }
+                    };
+                    // let inv_test = if matches!(
+                    //     **lhs,
+                    //     ExpNode::Literal(LuzObj::Boolean(false) | LuzObj::Nil)
+                    // ) {
+                    //     !is_and
+                    // } else {
+                    //     is_and
+                    // };
+                    if let Some(last_move) = rhs_last_inst {
+                        let Instruction::iABC(iABC { c, b, k, a, op }) = last_move else {
+                            unreachable!()
+                        };
+                        let val = b;
+                        let dest = a;
+                        if nb_expected == 1 {
+                            ctx.push_inst(Instruction::op_test(val, !rhs_test));
+                        } else {
+                            ctx.push_inst(Instruction::op_testset(dest, val, !rhs_test));
+                        }
+                    } else {
+                        let reg = ctx.get_or_push_free_register();
+                        ctx.push_inst(Instruction::op_test(reg, !rhs_test));
+                    }
+                    ctx.push_inst(Instruction::TRUE);
+                }
+            }
+        }
+
+        let has_cmp = !post_cmp.is_empty();
+
+        if depth == 0
+            && has_cmp
+            && ctx
+                .instructions()
+                .last()
+                .is_some_and(|inst| inst.op() != LuaOpCode::OP_JMP)
+        {
+            ctx.push_inst(Instruction::op_jmp(2));
+        }
+
+        if depth == 0 {
+            for inst in post_cmp {
+                ctx.push_inst(inst);
+            }
+
+            let (end, true_end, false_end) = if has_cmp {
+                (
+                    ctx.instructions_len(),
+                    ctx.instructions_len() - 1,
+                    ctx.instructions_len() - 2,
+                )
+            } else {
+                let last = ctx.instructions_len() - 1;
+                (last, last, last)
+            };
+            let mut scope_mut = ctx.scope_mut();
+            for (i, inst) in scope_mut.instructions().clone().iter_mut().enumerate() {
+                if Instruction::TRUE == *inst {
+                    if scope_mut.instructions()[i - 1].op().is_test() {
+                        scope_mut.instructions_mut()[i] =
+                            Instruction::op_jmp(true_end as i32 - i as i32)
+                    } else {
+                        scope_mut.instructions_mut()[i] = Instruction::op_jmp(end as i32 - i as i32)
+                    }
+                } else if Instruction::FALSE == *inst {
+                    if scope_mut.instructions()[i - 1].op().is_test() {
+                        scope_mut.instructions_mut()[i] =
+                            Instruction::op_jmp(false_end as i32 - i as i32)
+                    } else {
+                        scope_mut.instructions_mut()[i] = Instruction::op_jmp(end as i32 - i as i32)
+                    }
+                }
+            }
+        } else {
+            let has_cmp = !post_cmp.is_empty();
+            let other_inst = if inverse_test {
+                Instruction::TRUE
+            } else {
+                Instruction::FALSE
+            };
+            let len = if !has_cmp {
+                ctx.instructions_len() + 1
+            } else {
+                ctx.instructions_len()
+            };
+            let mut scope_mut = ctx.scope_mut();
+            for (i, inst) in scope_mut.instructions_mut().iter_mut().enumerate() {
+                if *inst == other_inst {
+                    *inst = Instruction::op_jmp(len as i32 - i as i32)
+                }
+            }
+        }
+
+        Ok(has_cmp)
     }
 
     fn visit_inner_logicop2(
@@ -1923,6 +2376,7 @@ impl<'a> Compiler<'a> {
         ctx: &mut CompilerCtx,
         exp: &ExpNode,
         test_rhs: bool,
+        is_last: bool,
     ) -> Result<(), LuzError> {
         let ExpNode::LogicCmpOp { op, lhs, rhs } = exp else {
             Err(LuzRuntimeError::message(ctx.instructions_to_string()))?;
@@ -1934,7 +2388,7 @@ impl<'a> Compiler<'a> {
         let before_inst = ctx.instructions_len();
         let mut new_ctx = ctx.new_with(CompilerCtxBuilder::default().nb_expected(2));
 
-        let lhs_br = self.test_exp(&mut new_ctx, lhs, is_and)?;
+        let (lhs_br, lhs_needs_bool) = self.test_exp(&mut new_ctx, lhs, is_and, false)?;
 
         let mut lhs_insts = ctx
             .scope_mut()
@@ -1955,7 +2409,20 @@ impl<'a> Compiler<'a> {
             .collect::<Vec<_>>();
 
         if let Some(inst) = rhs_insts.last() {
-            if test_rhs && inst.op() != LuaOpCode::OP_TEST {
+            let op = inst.op();
+            if (matches!(**rhs, ExpNode::Literal(LuzObj::Boolean(true)))
+                || op != LuaOpCode::OP_LOADTRUE)
+                && lhs_needs_bool
+            {
+                if test_rhs {
+                    rhs_insts.push(Instruction::op_test(rhs_br, !is_and));
+                }
+                if is_and {
+                    rhs_insts.push(Instruction::op_jmp(2));
+                } else {
+                    rhs_insts.push(Instruction::op_jmp(1));
+                }
+            } else if test_rhs && op != LuaOpCode::OP_TEST {
                 rhs_insts.push(Instruction::op_test(rhs_br, !is_and));
             }
         }
@@ -1965,9 +2432,11 @@ impl<'a> Compiler<'a> {
         };
 
         if inst.op() == LuaOpCode::OP_JMP {
-            inst.set_sj(rhs_insts.len() as u32 + MAX_HALF_sJ);
+            inst.set_sj(rhs_insts.len() as u32 + MAX_HALF_sJ); //+ !is_last as u32 + !test_rhs as u32);
         } else {
-            lhs_insts.push(Instruction::op_jmp(rhs_insts.len() as i32))
+            lhs_insts.push(Instruction::op_jmp(
+                rhs_insts.len() as i32 + (test_rhs && !is_and) as i32, //+ is_last as i32 //+ !test_rhs as i32
+            ))
         }
 
         for inst in lhs_insts {
@@ -1975,6 +2444,10 @@ impl<'a> Compiler<'a> {
         }
         for inst in rhs_insts {
             ctx.push_inst(inst);
+        }
+        if lhs_needs_bool && is_last {
+            ctx.push_inst(Instruction::op_lfalseskip(lhs_br));
+            ctx.push_inst(Instruction::op_loadtrue(lhs_br));
         }
         Ok(())
     }
@@ -2351,13 +2824,12 @@ impl<'a> Compiler<'a> {
                 self.visit_exp(rhs, ctx)?;
                 let reg = ctx.claim_next_free_register();
                 (Some(reg), reg)
-            }
-            _ => {
-                return Err(LuzError::CompileError(format!(
-                    "This value not supported in comparison: {:?}",
-                    rhs_addr
-                )))
-            }
+            } // _ => {
+              //     return Err(LuzError::CompileError(format!(
+              //         "This value not supported in comparison: {:?}",
+              //         rhs_addr
+              //     )))
+              // }
         };
 
         if let Some(addr_to_free) = lhs_dirty {

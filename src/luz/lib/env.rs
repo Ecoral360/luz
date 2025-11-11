@@ -11,7 +11,7 @@ use crate::{
         fn_dump,
         lib::{
             add_lib, io::io_lib, math::math_lib, require::package_lib, string::string_lib,
-            table::table_lib,
+            table::table_lib, test::luz_test_lib,
         },
         obj::{AsUTF8Unchecked, LuzFunction, LuzObj, LuzType, Numeral, TableRef},
     },

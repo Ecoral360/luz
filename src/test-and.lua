@@ -6,13 +6,13 @@ local results = {}
 local pass_count, fail_count = 0, 0
 
 local function fail(name, msg)
-  table.insert(results, {name = name, ok = false, msg = msg})
+  table.insert(results, { name = name, ok = false, msg = msg })
   fail_count = fail_count + 1
   io.write("F")
 end
 
 local function pass(name)
-  table.insert(results, {name = name, ok = true})
+  table.insert(results, { name = name, ok = true })
   pass_count = pass_count + 1
   io.write(".")
 end
@@ -55,7 +55,7 @@ end
 ---- TESTS ----
 
 -- 1) Basic truthiness: only nil and false are falsey
-expect_true("truthy_number", (not (not 0)))      -- 0 is truthy
+expect_true("truthy_number", (not (not 0)))        -- 0 is truthy
 expect_true("truthy_empty_string", (not (not "")))
 expect_false("false_is_falsey", (not (not false))) -- helper sanity
 expect_false("nil_is_falsey", (not (not nil)))
@@ -66,14 +66,20 @@ expect_eq("and_returns_first_falsy", (1 and nil and 3), nil)
 expect_eq("and_returns_first_falsy_false", (1 and false and 3), false)
 
 expect_eq("or_returns_first_truthy", (nil or false or 0 or "x"), 0) -- 0 is first truthy
-expect_eq("or_returns_last_when_all_falsey", (nil or false), false)  -- returns last (false)
+expect_eq("or_returns_last_when_all_falsey", (nil or false), false) -- returns last (false)
 
 -- 2) Short-circuiting with side effects (and)
 do
   local log_append, get_log = mk_logger()
-  local function A() log_append("A"); return true end
-  local function B() log_append("B"); return false end
-  local function C() log_append("C"); return 123 end
+  local function A()
+    log_append("A"); return true
+  end
+  local function B()
+    log_append("B"); return false
+  end
+  local function C()
+    log_append("C"); return 123
+  end
 
   local r = A() and B() and C()
   expect_eq("shortcircuit_and_not_call_later", get_log(), "A,B")
@@ -83,9 +89,15 @@ end
 -- 3) Short-circuiting with side effects (or)
 do
   local log_append, get_log = mk_logger()
-  local function A() log_append("A"); return nil end
-  local function B() log_append("B"); return "ok" end
-  local function C() log_append("C"); return "shouldn't" end
+  local function A()
+    log_append("A"); return nil
+  end
+  local function B()
+    log_append("B"); return "ok"
+  end
+  local function C()
+    log_append("C"); return "shouldn't"
+  end
 
   local r = A() or B() or C()
   expect_eq("shortcircuit_or_stop_at_first_truthy", get_log(), "A,B")
@@ -95,12 +107,16 @@ end
 -- 4) Order of evaluation: left-to-right for operands
 do
   local log_append, get_log = mk_logger()
-  local function left() log_append("L"); return false end
-  local function right() log_append("R"); return true end
+  local function left()
+    log_append("L"); return false
+  end
+  local function right()
+    log_append("R"); return true
+  end
 
   local _ = left() and right()
   expect_eq("order_and_left_to_right", get_log(), "L")
-  log_append, get_log = mk_logger()  -- reset
+  log_append, get_log = mk_logger()                     -- reset
   local _ = left() or right()
   expect_eq("order_or_left_to_right", get_log(), "L,R") -- left false -> evaluate right
 end
@@ -108,9 +124,12 @@ end
 -- 5) and/or used in if/elseif/while/repeat
 do
   local called = {}
-  local function f(t) table.insert(called, t) return true end
+  local function f(t)
+    table.insert(called, t)
+    return true
+  end
 
-  local condition = (true and f("A"))  -- should call f("A")
+  local condition = (true and f("A")) -- should call f("A")
   if condition and false then
     table.insert(called, "never")
   elseif condition or false then
@@ -125,7 +144,7 @@ do
   local cnt = 0
   local function dec()
     cnt = cnt + 1
-    return cnt < 2 and true or false  -- will be true once
+    return cnt < 2 and true or false -- will be true once
   end
   local iterations = 0
   while dec() and false do
@@ -159,47 +178,47 @@ end
 do
   local a = false
   local b = true
-  expect_eq("not_precedence", (not a) and b, ( (not a) and b ) )
+  expect_eq("not_precedence", (not a) and b, ((not a) and b))
   expect_eq("not_precedence_value", (not a) and b, true)
 end
---
--- -- 7) Associativity: left-associative chaining
--- do
---   local function f(s) return s end
---   local chain1 = (nil or false or "x" or "y")
---   local chain2 = (((nil or false) or "x") or "y")
---   expect_eq("or_left_associative", chain1, chain2)
---   expect_eq("or_chain_result", chain1, "x")
--- end
---
--- -- 8) Multiple return values interaction
--- do
---   local function one_nil_two() return nil, 2 end
---   local function three() return 3 end
---
---   local r = one_nil_two() or three()   -- 'or' should use first return only; since first ret is nil -> call three()
---   expect_eq("or_with_multi_return_first_check", r, 3)
---
---   -- when used as last expression in argument list, multiple returns are preserved,
---   -- but when used in an expression with 'or'/'and', only first return is considered.
---   local function recv(...) return ... end
---   local a1, a2 = recv(one_nil_two() or three())  -- or yields 3, recv(3) -> one return
---   expect_eq("or_returns_single_value_in_expr_context", a1, 3)
---   expect_is_nil("or_returns_single_value_in_expr_context_second", a2)
--- end
---
--- -- 9) Using and/or in function args and assignment lists
--- do
---   local function id(...) return ... end
---   -- when and/or used in a list of arguments, it behaves like an expression producing one value
---   local x = (false and error("no") or 10)
---   expect_eq("and_or_in_assignment_expr", x, 10)
---
---   -- In multi-assignment, only the last expression can produce multiple returns.
---   local a,b = (false and error("no") or 1), (function() return 2,3 end)()
---   expect_eq("multiassign_last_can_have_multiple", a, 1)
---   expect_eq("multiassign_last_ret2", b, 2)
--- end
+
+-- 7) Associativity: left-associative chaining
+do
+  local function f(s) return s end
+  local chain1 = (nil or false or "x" or "y")
+  local chain2 = (((nil or false) or "x") or "y")
+  expect_eq("or_left_associative", chain1, chain2)
+  expect_eq("or_chain_result", chain1, "x")
+end
+
+-- 8) Multiple return values interaction
+do
+  local function one_nil_two() return nil, 2 end
+  local function three() return 3 end
+
+  local r = one_nil_two() or three()   -- 'or' should use first return only; since first ret is nil -> call three()
+  expect_eq("or_with_multi_return_first_check", r, 3)
+
+  -- when used as last expression in argument list, multiple returns are preserved,
+  -- but when used in an expression with 'or'/'and', only first return is considered.
+  local function recv(...) return ... end
+  local a1, a2 = recv(one_nil_two() or three())  -- or yields 3, recv(3) -> one return
+  expect_eq("or_returns_single_value_in_expr_context", a1, 3)
+  expect_is_nil("or_returns_single_value_in_expr_context_second", a2)
+end
+
+-- 9) Using and/or in function args and assignment lists
+do
+  local function id(...) return ... end
+  -- when and/or used in a list of arguments, it behaves like an expression producing one value
+  local x = (false and error("no") or 10)
+  expect_eq("and_or_in_assignment_expr", x, 10)
+
+  -- In multi-assignment, only the last expression can produce multiple returns.
+  local a,b = (false and error("no") or 1), (function() return 2,3 end)()
+  expect_eq("multiassign_last_can_have_multiple", a, 1)
+  expect_eq("multiassign_last_ret2", b, 2)
+end
 --
 -- -- 10) Behavior in table constructors and field initializers
 -- do
@@ -367,19 +386,22 @@ end
 --   expect_eq("concat_result", res, "bX")
 -- end
 --
----- summary ----
-io.write("\n") -- progress line break
-print(("Passed: %d, Failed: %d"):format(pass_count, fail_count))
-if fail_count > 0 then
-  print("Failures detail:")
-  for _,r in ipairs(results) do
-    if not r.ok then
-      print("- ", r.name, ":", r.msg)
+local function summary()
+  ---- summary ----
+  io.write("\n") -- progress line break
+  print(("Passed: %d, Failed: %d"):format(pass_count, fail_count))
+  if fail_count > 0 then
+    print("Failures detail:")
+    for _, r in ipairs(results) do
+      if not r.ok then
+        print("- ", r.name, ":", r.msg)
+      end
     end
+  else
+    print("All tests passed.")
   end
-else
-  print("All tests passed.")
 end
+summary()
 --
 -- -- return a table so test runner can inspect if run via require
 -- return { results = results, pass = pass_count, fail = fail_count }

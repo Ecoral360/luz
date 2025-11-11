@@ -114,6 +114,9 @@ pub struct ExpTableConstructorField {
 }
 
 impl ExpNode {
+    pub fn is_not(&self) -> bool {
+        matches!(self, ExpNode::Unop(op, ..) if *op == Unop::Not)
+    }
     pub fn is_multire(&self) -> bool {
         matches!(self, ExpNode::FuncCall(_) | ExpNode::Vararg)
     }
@@ -170,6 +173,11 @@ impl ExpNode {
     pub fn do_logic_cmp(self, logic_cmp_op: LogicCmpOp, rhs: ExpNode) -> Result<Self, LuzError> {
         Ok(match (self, rhs) {
             (Self::Literal(obj), rhs) if logic_cmp_op == LogicCmpOp::And && obj.is_truthy() => rhs,
+            (Self::Literal(LuzObj::Boolean(false) | LuzObj::Nil), rhs)
+                if logic_cmp_op == LogicCmpOp::Or =>
+            {
+                rhs
+            }
             // (Self::Literal(LuzObj::Boolean(b)), rhs) => {
             //     if b {
             //         match logic_cmp_op {

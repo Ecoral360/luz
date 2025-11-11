@@ -12,10 +12,7 @@ use derive_new::new;
 use crate::{
     ast::LineInfo,
     borrowed,
-    compiler::{
-        instructions::{self, Instruction},
-        opcode::LuaOpCode,
-    },
+    compiler::{instructions::Instruction, opcode::LuaOpCode},
     luz::{err::LuzError, lib::env::get_builtin_scope, obj::LuzObj},
 };
 
@@ -31,6 +28,11 @@ pub struct CompilerCtx {
 
     /// specify a destination register for the current expression
     dest_addr: Option<u8>,
+
+    #[new(default)]
+    false_list: Rc<RefCell<Vec<usize>>>,
+    #[new(default)]
+    true_list: Rc<RefCell<Vec<usize>>>,
 }
 
 impl CompilerCtx {
@@ -43,13 +45,7 @@ impl CompilerCtx {
             0,
             true,
         ))));
-        Self {
-            filename,
-            scope: Rc::new(RefCell::new(scope)),
-            nb_expected: 2,
-            dest_addr: None,
-            in_not: false,
-        }
+        Self::new(filename, 2, Rc::new(RefCell::new(scope)), false, None)
     }
     pub fn new_chunk(
         filename: String,
@@ -69,13 +65,7 @@ impl CompilerCtx {
 
         scope.instructions.push(Instruction::op_varargprep(0));
 
-        Self {
-            scope: Rc::new(RefCell::new(scope)),
-            nb_expected: 2,
-            dest_addr: None,
-            in_not: false,
-            filename,
-        }
+        Self::new(filename, 2, Rc::new(RefCell::new(scope)), false, None)
     }
 
     pub fn new_with(&self, builder: &mut CompilerCtxBuilder) -> Self {
@@ -85,6 +75,8 @@ impl CompilerCtx {
             in_not: builder.in_not.unwrap_or(self.in_not),
             dest_addr: builder.dest_addr.unwrap_or(self.dest_addr),
             filename: builder.filename.as_ref().unwrap_or(&self.filename).clone(),
+            false_list: Rc::clone(&self.false_list),
+            true_list: Rc::clone(&self.true_list),
         }
     }
 
@@ -117,6 +109,22 @@ impl CompilerCtx {
 
     pub(crate) fn scope_mut(&mut self) -> RefMut<Scope> {
         self.scope.borrow_mut()
+    }
+
+    pub(crate) fn push_true_list(&mut self, addr: usize) {
+        self.true_list.borrow_mut().push(addr);
+    }
+
+    pub(crate) fn push_false_list(&mut self, addr: usize) {
+        self.false_list.borrow_mut().push(addr);
+    }
+
+    pub(crate) fn consume_true_list(&mut self) -> Vec<usize> {
+        self.true_list.borrow_mut().drain(..).collect()
+    }
+
+    pub(crate) fn consume_false_list(&mut self) -> Vec<usize> {
+        self.false_list.borrow_mut().drain(..).collect()
     }
 
     pub(crate) fn push_scope(&mut self, scope_name: Option<String>) -> usize {
@@ -364,7 +372,7 @@ impl CompilerCtx {
     }
 
     pub fn instructions_len(&self) -> usize {
-        self.instructions().len()
+        self.scope().instructions().len()
     }
 
     pub fn pop_instruction(&mut self) -> Option<Instruction> {
@@ -428,6 +436,9 @@ pub struct Scope {
 
     #[new(default)]
     scopes_tbc: Vec<ScopeRef>,
+
+    #[new(default)]
+    tbc: bool,
 }
 
 impl Scope {
@@ -447,6 +458,7 @@ impl Scope {
             locals: self.locals.clone(),
             labels: self.labels.clone(),
             scopes_tbc: vec![],
+            tbc: true,
         }));
 
         // Put the new current scope as the parent scope for its subscopes
@@ -461,7 +473,7 @@ impl Scope {
 
     /// Makes a new instance of the scope for a function call
     pub fn make_instance(&self) -> Rc<RefCell<Self>> {
-        let mut scope = Self {
+        let scope = Self {
             start_pc: self.start_pc.clone(),
             name: self.name.clone(),
             parent: self.parent.as_ref().map(|p| Rc::clone(p)),
@@ -476,6 +488,7 @@ impl Scope {
             locals: self.locals.clone(),
             labels: self.labels.clone(),
             scopes_tbc: vec![],
+            tbc: true,
         };
 
         // for upval in scope.upvalues.iter_mut() {
@@ -531,6 +544,7 @@ impl Scope {
                 locals: sub_scope.locals.clone(),
                 labels: sub_scope.labels.clone(),
                 scopes_tbc: vec![],
+                tbc: true,
             }
         };
 
@@ -564,6 +578,7 @@ impl Scope {
             locals: self.locals.clone(),
             labels: self.labels.clone(),
             scopes_tbc: vec![],
+            tbc: self.tbc,
         };
 
         Rc::new(RefCell::new(scope))
@@ -574,40 +589,88 @@ impl Scope {
             Some(reg) => {
                 for sub_scope in &scope.borrow().scopes_tbc {
                     let mut sub_scope = sub_scope.borrow_mut();
-                    let new_sub_scope = sub_scope.make_instance2();
+                    // let new_sub_scope = sub_scope.make_instance2();
                     // new_sub_scope.borrow_mut().parent = Some(Rc::clone(&scope));
 
                     for upval in sub_scope.upvalues.iter_mut() {
-                        if upval.borrow().in_stack && upval.borrow().parent_addr >= reg {
-                            // let val = new_parent
-                            //     .borrow()
-                            //     .get_reg(upval.borrow().parent_addr)
-                            //     .val
-                            //     .clone();
-                            // borrowed!(mut upval);
-                            // upval.val = val;
-                        } else {
+                        if upval.borrow().addr >= reg
+                            && upval.borrow().in_stack
+                            && upval.borrow().is_open()
+                        {
                             borrowed!(mut upval);
-                            upval.link = Some(Rc::clone(&new_sub_scope));
+                            let val = new_parent
+                                .borrow_mut()
+                                .get_reg(upval.parent_addr)
+                                .val
+                                .clone()
+                                .expect(&format!("value for register of upvalue {:#?}", upval));
+
+                            upval.val = Some(val);
                         }
+
+                        // if upval.borrow().in_stack && upval.borrow().parent_addr >= reg {
+                        //     // let val = new_parent
+                        //     //     .borrow()
+                        //     //     .get_reg(upval.borrow().parent_addr)
+                        //     //     .val
+                        //     //     .clone();
+                        //     // borrowed!(mut upval);
+                        //     // upval.val = val;
+                        // } else {
+                        //     borrowed!(mut upval);
+                        //     upval.link = Some(Rc::clone(&new_sub_scope));
+                        // }
                     }
-                    sub_scope.parent = Some(Rc::clone(&new_parent));
+                    // sub_scope.parent = Some(Rc::clone(&new_parent));
                 }
             }
             None => {
-                for sub_scope in &scope.borrow().sub_scopes {
+                for sub_scope in &scope.borrow().scopes_tbc {
                     let mut sub_scope = sub_scope.borrow_mut();
-                    let new_sub_scope = sub_scope.make_instance2();
+                    // let new_sub_scope = sub_scope.make_instance2();
                     // new_sub_scope.borrow_mut().parent = Some(Rc::clone(&scope));
 
                     for upval in sub_scope.upvalues.iter_mut() {
-                        borrowed!(mut upval);
-                        if upval.in_stack && upval.link.is_some() {
-                            upval.link = Some(Rc::clone(&new_sub_scope));
+                        if upval.borrow().in_stack && upval.borrow().is_open() {
+                            borrowed!(mut upval);
+                            let val = new_parent
+                                .borrow_mut()
+                                .get_reg(upval.parent_addr)
+                                .val
+                                .clone()
+                                .expect(&format!("value for register of upvalue {:#?}", upval));
+
+                            upval.val = Some(val);
                         }
+
+                        // if upval.borrow().in_stack && upval.borrow().parent_addr >= reg {
+                        //     // let val = new_parent
+                        //     //     .borrow()
+                        //     //     .get_reg(upval.borrow().parent_addr)
+                        //     //     .val
+                        //     //     .clone();
+                        //     // borrowed!(mut upval);
+                        //     // upval.val = val;
+                        // } else {
+                        //     borrowed!(mut upval);
+                        //     upval.link = Some(Rc::clone(&new_sub_scope));
+                        // }
                     }
-                    sub_scope.parent = Some(Rc::clone(&new_parent));
+                    // sub_scope.parent = Some(Rc::clone(&new_parent));
                 }
+                // for sub_scope in &scope.borrow().sub_scopes {
+                //     let mut sub_scope = sub_scope.borrow_mut();
+                //     let new_sub_scope = sub_scope.make_instance2();
+                //     // new_sub_scope.borrow_mut().parent = Some(Rc::clone(&scope));
+                //
+                //     for upval in sub_scope.upvalues.iter_mut() {
+                //         borrowed!(mut upval);
+                //         if upval.in_stack && upval.link.is_some() {
+                //             upval.link = Some(Rc::clone(&new_sub_scope));
+                //         }
+                //     }
+                //     sub_scope.parent = Some(Rc::clone(&new_parent));
+                // }
             }
         }
         // new_parent.borrow_mut().parent = Some(Rc::clone(&scope));
@@ -1229,6 +1292,10 @@ pub struct Upvalue {
 }
 
 impl Upvalue {
+    pub fn is_open(&self) -> bool {
+        self.val.is_none()
+    }
+
     pub fn is_same_as(&self, other: &Upvalue) -> bool {
         self.name == other.name
             && self.addr == other.addr

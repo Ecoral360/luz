@@ -165,6 +165,10 @@ impl LuaOpCode {
     pub fn to_isj(self, j: u32) -> isJ {
         isJ::new(j, self)
     }
+
+    pub fn is_test(&self) -> bool {
+        (57..=63).contains(&(*self as u8))
+    }
 }
 
 #[allow(non_camel_case_types)]
@@ -197,7 +201,7 @@ pub enum TMcode {
     TM_CALL,
     TM_CLOSE,
     TM_N, /* number of elements in the enum */
-    TM_TOSTRING
+    TM_TOSTRING,
 }
 
 impl Display for TMcode {

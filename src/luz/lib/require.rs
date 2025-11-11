@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use crate::{
     load,
     luz::{
-        lib::{add_lib, debug::debug_lib, LuzNativeLib},
+        lib::{add_lib, debug::debug_lib, test::luz_test_lib, LuzNativeLib},
         obj::{AsUTF8Unchecked, LuzObj, LuzType, TableRef},
     },
     luz_fn, luz_let, luz_table,
@@ -75,7 +75,10 @@ pub fn package_lib(registry: TableRef) -> LuzNativeLib {
     let preload = luz_table! {
         debug: luz_fn!([0, runner]() {
             Ok(vec![debug_lib(runner.registry())])
-        })
+        }),
+        "luz:test": luz_fn!([0, runner]() {
+            Ok(vec![luz_test_lib(runner.registry())])
+        }),
     };
 
     registry
