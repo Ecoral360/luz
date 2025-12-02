@@ -642,7 +642,7 @@ impl<'a> Runner<'a> {
                     let val = self
                         .scope()
                         .get_upvalue_value(b)
-                        .ok_or(LuzError::CompileError(format!("Upvalue missing ({})", b)))?;
+                        .ok_or(LuzError::RuntimeError(format!("Upvalue missing at address {}", b)))?;
 
                     self.scope.borrow_mut().set_reg_val(a, val);
                 }

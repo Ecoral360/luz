@@ -583,44 +583,73 @@ impl Scope {
 
         Rc::new(RefCell::new(scope))
     }
+
     pub fn close(scope: ScopeRef, reg: Option<u8>) {
         let new_parent = scope.borrow().make_instance2();
+
         match reg {
-            Some(reg) => {
+            Some(min_reg) => {
+                // let closed_upvales = scope.borrow().regs.iter().filter_map(|reg| {
+                //     if reg.addr >= min_reg {
+                //         let upvalue = Upvalue::new("".to_string(), );
+                //         Some()
+                //     } else {
+                //         None
+                //     }
+                // });
+                //
                 for sub_scope in &scope.borrow().scopes_tbc {
                     let mut sub_scope = sub_scope.borrow_mut();
                     // let new_sub_scope = sub_scope.make_instance2();
                     // new_sub_scope.borrow_mut().parent = Some(Rc::clone(&scope));
 
-                    for upval in sub_scope.upvalues.iter_mut() {
-                        if upval.borrow().addr >= reg
-                            && upval.borrow().in_stack
-                            && upval.borrow().is_open()
-                        {
-                            borrowed!(mut upval);
-                            let val = new_parent
-                                .borrow_mut()
-                                .get_reg(upval.parent_addr)
-                                .val
-                                .clone()
-                                .expect(&format!("value for register of upvalue {:#?}", upval));
+                    let new_upvalues = sub_scope
+                        .upvalues
+                        .iter()
+                        .map(|upval| {
+                            if upval.borrow().parent_addr >= min_reg
+                                && upval.borrow().in_stack
+                                && upval.borrow().is_open()
+                            {
+                                borrowed!(upval);
+                                let val = new_parent
+                                    .borrow_mut()
+                                    .get_reg(upval.parent_addr)
+                                    .val
+                                    .clone()
+                                    .expect(&format!("value for register of upvalue {:#?}", upval));
 
-                            upval.val = Some(val);
-                        }
+                                let mut new_upval = Upvalue::new(
+                                    upval.name.clone(),
+                                    upval.addr,
+                                    upval.parent_addr,
+                                    upval.in_stack,
+                                );
+                                new_upval.link = Some(Rc::clone(&new_parent));
+                                // new_upval.val = Some(val);
+                                Rc::new(RefCell::new(new_upval))
+                            } else {
+                                Rc::clone(upval)
+                            }
+                        })
+                        .collect();
 
-                        // if upval.borrow().in_stack && upval.borrow().parent_addr >= reg {
-                        //     // let val = new_parent
-                        //     //     .borrow()
-                        //     //     .get_reg(upval.borrow().parent_addr)
-                        //     //     .val
-                        //     //     .clone();
-                        //     // borrowed!(mut upval);
-                        //     // upval.val = val;
-                        // } else {
-                        //     borrowed!(mut upval);
-                        //     upval.link = Some(Rc::clone(&new_sub_scope));
-                        // }
-                    }
+                    sub_scope.upvalues = new_upvalues;
+                    // for (idx, upval) in sub_scope.upvalues.iter().enumerate() {
+                    //
+                    //     // if upval.borrow().in_stack && upval.borrow().parent_addr >= reg {
+                    //     //     // let val = new_parent
+                    //     //     //     .borrow()
+                    //     //     //     .get_reg(upval.borrow().parent_addr)
+                    //     //     //     .val
+                    //     //     //     .clone();
+                    //     //     // borrowed!(mut upval);
+                    //     //     // upval.val = val;
+                    //     // } else {
+                    //     //     borrowed!(mut upval);
+                    //     //     upval.link = Some(Rc::clone(&new_sub_scope));
+                    //     // }
+                    // }
                     // sub_scope.parent = Some(Rc::clone(&new_parent));
                 }
             }
@@ -630,32 +659,34 @@ impl Scope {
                     // let new_sub_scope = sub_scope.make_instance2();
                     // new_sub_scope.borrow_mut().parent = Some(Rc::clone(&scope));
 
-                    for upval in sub_scope.upvalues.iter_mut() {
-                        if upval.borrow().in_stack && upval.borrow().is_open() {
-                            borrowed!(mut upval);
-                            let val = new_parent
-                                .borrow_mut()
-                                .get_reg(upval.parent_addr)
-                                .val
-                                .clone()
-                                .expect(&format!("value for register of upvalue {:#?}", upval));
+                    let new_upvalues = sub_scope
+                        .upvalues
+                        .iter()
+                        .map(|upval| {
+                            if upval.borrow().in_stack && upval.borrow().is_open() {
+                                borrowed!(upval);
+                                let val = new_parent
+                                    .borrow_mut()
+                                    .get_reg(upval.parent_addr)
+                                    .val
+                                    .clone()
+                                    .expect(&format!("value for register of upvalue {:#?}", upval));
 
-                            upval.val = Some(val);
-                        }
+                                let mut new_upval = Upvalue::new(
+                                    upval.name.clone(),
+                                    upval.addr,
+                                    upval.parent_addr,
+                                    upval.in_stack,
+                                );
+                                new_upval.val = Some(val);
+                                Rc::new(RefCell::new(new_upval))
+                            } else {
+                                Rc::clone(upval)
+                            }
+                        })
+                        .collect();
 
-                        // if upval.borrow().in_stack && upval.borrow().parent_addr >= reg {
-                        //     // let val = new_parent
-                        //     //     .borrow()
-                        //     //     .get_reg(upval.borrow().parent_addr)
-                        //     //     .val
-                        //     //     .clone();
-                        //     // borrowed!(mut upval);
-                        //     // upval.val = val;
-                        // } else {
-                        //     borrowed!(mut upval);
-                        //     upval.link = Some(Rc::clone(&new_sub_scope));
-                        // }
-                    }
+                    sub_scope.upvalues = new_upvalues;
                     // sub_scope.parent = Some(Rc::clone(&new_parent));
                 }
                 // for sub_scope in &scope.borrow().sub_scopes {
@@ -1029,15 +1060,19 @@ impl Scope {
 
         if let Some(link) = &upvalue.borrow().link {
             borrowed!(link);
-            let p = link
-                .parent
-                .as_ref()
-                .expect("Needs parent to have upvalue")
-                .borrow();
+            // let p = link
+            //     .parent
+            //     .as_ref()
+            //     .expect("Needs parent to have upvalue")
+            //     .borrow();
             if upvalue.borrow().in_stack {
-                return p.regs[upvalue.borrow().parent_addr as usize].val.clone();
+                return link
+                    .regs
+                    .get(upvalue.borrow().parent_addr as usize)?
+                    .val
+                    .clone();
             } else {
-                return p.get_upvalue_value(upvalue.borrow().parent_addr);
+                return link.get_upvalue_value(upvalue.borrow().parent_addr);
             }
         }
         let p = self
@@ -1063,16 +1098,16 @@ impl Scope {
         }
 
         if let Some(link) = &upvalue.link {
-            borrowed!(link);
-            let mut p = link
-                .parent
-                .as_ref()
-                .expect("Needs parent to have upvalue")
-                .borrow_mut();
+            borrowed!(mut link);
+            // let mut p = link
+            //     .parent
+            //     .as_ref()
+            //     .expect("Needs parent to have upvalue")
+            //     .borrow_mut();
             if upvalue.in_stack {
-                p.regs[upvalue.parent_addr as usize].val.replace(value);
+                link.regs[upvalue.parent_addr as usize].val.replace(value);
             } else {
-                p.set_upvalue_value(upvalue.parent_addr, value);
+                link.set_upvalue_value(upvalue.parent_addr, value);
             }
             return;
         }
@@ -1132,12 +1167,16 @@ impl Scope {
         for (i, inst) in self.upvalues.iter().enumerate() {
             borrowed!(inst);
             result += &format!(
-                "{} {} {} {} {}\n",
+                "{} {} {} {} {} {}\n",
                 i,
                 inst.name,
                 inst.in_stack,
                 inst.parent_addr,
-                if inst.link.is_some() { "linked" } else { "" }
+                if inst.link.is_some() { "linked" } else { "" },
+                inst.val
+                    .as_ref()
+                    .map(|v| format!("({})", v))
+                    .unwrap_or_default()
             );
         }
 

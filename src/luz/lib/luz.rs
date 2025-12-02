@@ -36,10 +36,22 @@ pub fn luz_test_lib(_registry: TableRef) -> LuzObj {
                 }
             })
         },
+    };
 
-        debug: luz_table! {
+    table
+}
+
+pub fn luz_debug_lib(_registry: TableRef) -> LuzObj {
+    let table = luz_table! {
+        scope: luz_table! {
             upvalues: luz_fn!([0, runner]() {
                 dbg!(runner.scope().upvalues());
+
+                Ok(vec![])
+            }),
+
+            tostring: luz_fn!([0, runner]() {
+                println!("{}", runner.scope().instructions_to_string());
 
                 Ok(vec![])
             }),
@@ -48,10 +60,10 @@ pub fn luz_test_lib(_registry: TableRef) -> LuzObj {
                 nb_before_pc @ (LuzObj::Numeral(Numeral::Int(..)) | LuzObj::Nil),
                 nb_after_pc @ (LuzObj::Numeral(Numeral::Int(..)) | LuzObj::Nil),
             ) {
-                let LuzObj::Numeral(Numeral::Int(nb_before_pc)) = nb_before_pc.or(LuzObj::int(5)) else {
+                let LuzObj::Numeral(Numeral::Int(nb_before_pc)) = nb_before_pc.or(LuzObj::int(10)) else {
                     unreachable!()
                 };
-                let LuzObj::Numeral(Numeral::Int(nb_after_pc)) = nb_after_pc.or(LuzObj::int(5)) else {
+                let LuzObj::Numeral(Numeral::Int(nb_after_pc)) = nb_after_pc.or(LuzObj::int(10)) else {
                     unreachable!()
                 };
 
@@ -67,12 +79,12 @@ pub fn luz_test_lib(_registry: TableRef) -> LuzObj {
                 for (i, inst) in insts.iter().enumerate() {
                     result += &format!(
                         "{:<insts_width$} {}\n",
-                        format!("[{}]", nb_before + i),
-                        inst.debug(&runner.scope(), nb_before + i)
+                        format!("[{}]", nb_before + i + 1),
+                        inst.debug(&runner.scope(), nb_before + i + 1)
                     );
                 }
 
-                eprintln!("Instructions {}-{}:\n{}", nb_before, nb_after, result);
+                eprintln!("Instructions {}-{} (pc={}):\n{}", nb_before, nb_after, pc, result);
 
                 Ok(vec![])
             }),

@@ -3,7 +3,11 @@ use std::{cell::RefCell, rc::Rc};
 use crate::{
     load,
     luz::{
-        lib::{add_lib, debug::debug_lib, test::luz_test_lib, LuzNativeLib},
+        lib::{
+            debug::debug_lib,
+            luz::{luz_debug_lib, luz_test_lib},
+            LuzNativeLib,
+        },
         obj::{AsUTF8Unchecked, LuzObj, LuzType, TableRef},
     },
     luz_fn, luz_let, luz_table,
@@ -78,6 +82,9 @@ pub fn package_lib(registry: TableRef) -> LuzNativeLib {
         }),
         "luz:test": luz_fn!([0, runner]() {
             Ok(vec![luz_test_lib(runner.registry())])
+        }),
+        "luz:debug": luz_fn!([0, runner]() {
+            Ok(vec![luz_debug_lib(runner.registry())])
         }),
     };
 

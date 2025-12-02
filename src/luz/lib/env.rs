@@ -2,7 +2,7 @@ use std::{cell::RefCell, ops::Deref, rc::Rc, str::FromStr};
 
 use crate::{
     compiler::{
-        ctx::{RegisterBuilder, Scope, Upvalue},
+        ctx::{RegisterBuilder, Scope},
         opcode::TMcode,
     },
     load,
@@ -11,9 +11,9 @@ use crate::{
         fn_dump,
         lib::{
             add_lib, io::io_lib, math::math_lib, require::package_lib, string::string_lib,
-            table::table_lib, test::luz_test_lib,
+            table::table_lib,
         },
-        obj::{AsUTF8Unchecked, LuzFunction, LuzObj, LuzType, Numeral, TableRef},
+        obj::{AsUTF8Unchecked, LuzObj, Numeral, TableRef},
     },
     luz_fn, luz_let, luz_table,
     runner::err::LuzRuntimeError,

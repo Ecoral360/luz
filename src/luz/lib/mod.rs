@@ -2,14 +2,14 @@ use derive_new::new;
 
 use crate::luz::obj::LuzObj;
 
+mod debug;
 pub mod env;
+mod io;
+mod luz;
 mod math;
 mod require;
 mod string;
 mod table;
-mod debug;
-mod io;
-mod test;
 
 #[macro_export]
 macro_rules! luz_fn {
@@ -121,8 +121,12 @@ macro_rules! luz_fn {
 
 #[macro_export]
 macro_rules! stringify_ident {
-    ($key:ident) => { stringify!($key) };
-    ($key:literal) => { $key };
+    ($key:ident) => {
+        stringify!($key)
+    };
+    ($key:literal) => {
+        $key
+    };
 }
 
 #[macro_export]

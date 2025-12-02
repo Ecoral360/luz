@@ -2,6 +2,7 @@
 -- See Copyright Notice in file all.lua
 
 local test = require "luz:test"
+local debug = require "luz:debug"
 
 print "testing closures"
 
@@ -125,6 +126,7 @@ test.assert.eq(({f()})[2], "a")
 local b
 function f(x)
   local first = 1
+  debug.scope.tostring()
   while 1 do
     if x == 3 and not first then return end
     local a = 'xuxu'
