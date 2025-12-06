@@ -2,6 +2,8 @@
 -- Thorough test battery for Lua 'and' and 'or' semantics (Lua 5.4)
 -- Use this to validate evaluation order, short-circuit, truthiness, multiple returns, precedence, etc.
 
+local luzdbg = require("luz:debug")
+
 local results = {}
 local pass_count, fail_count = 0, 0
 
@@ -27,11 +29,11 @@ local function expect_is_nil(name, actual)
 end
 
 local function expect_true(name, cond)
-  if cond then pass(name) else fail(name, "expected true") end
+  if cond then pass(name) else fail(name, ("expected true got <%s>"):format(tostring(cond))) end
 end
 
 local function expect_false(name, cond)
-  if not cond then pass(name) else fail(name, "expected false") end
+  if not cond then pass(name) else fail(name, ("expected false got <%s>"):format(tostring(cond))) end
 end
 
 local function expect_error(name, fn)
@@ -219,173 +221,173 @@ do
   expect_eq("multiassign_last_can_have_multiple", a, 1)
   expect_eq("multiassign_last_ret2", b, 2)
 end
---
--- -- 10) Behavior in table constructors and field initializers
--- do
---   local log_append, get_log = mk_logger()
---   local function E() error("shouldn't evaluate") end
---   local function T() log_append("T"); return "ok" end
---
---   local t = { a = false and E(), b = true or E(), c = nil or T() }
---   expect_eq("table_field_and_shortcircuit", t.a, false)
---   expect_eq("table_field_or_shortcircuit", t.b, true)
---   expect_eq("table_field_or_evaluates_rhs_on_nil", t.c, "ok")
---   expect_eq("table_field_sideeffect", get_log(), "T")
--- end
---
--- -- 11) Indexing and errors: LHS is evaluated before RHS, and errors propagate appropriately
--- do
---   local function idx_t() return nil end
---   local function rhs() return 1 end
---   -- attempting to index nil should cause an error; ensure that error occurs before any possible RHS is evaluated in a chained expression where indexing is on LHS
---   expect_error("index_nil_raises", function()
---     local t = nil
---     -- this will attempt to do (t["a"]).y = rhs()  which errors when evaluating t["a"]
---     local _ = (t["a"]).y and rhs()
---   end)
--- end
---
--- -- 12) Using and/or with metamethods: metamethods are NOT invoked for 'and'/'or' (they only evaluate operands as values)
--- -- (Testing that 'and'/'or' do not call __tostring or similar is hard; test that operands are taken as-is)
--- do
---   local mt = {}
---   local o = setmetatable({}, mt)
---   -- __index or __call aren't invoked by 'and'/'or' unless the expression explicitly calls them.
---   -- Just ensure truthiness check is based on the value itself:
---   expect_eq("metatable_object_truthy", (o and "ok"), "ok")
--- end
---
--- -- 13) Combining with relational operators and mixing types
--- do
---   expect_eq("comparisons_and_and_or", (1 < 2 and "yes" or "no"), "yes")
---   expect_eq("comparisons_with_false", (1 > 2 and "yes" or "no"), "no")
--- end
---
--- -- 14) Short-circuit stops evaluation of function that errors
--- do
---   local function good() return true end
---   local function bad() error("bad called") end
---
---   -- and short-circuits if left is false
---   expect_no_error("and_shortcircuit_prevents_call", function() return false and bad() end) -- returns false without calling bad; the expression itself does not error, but our wrapper will return false — so we invert: we expect no error. Adjust:
---   -- Better test: ensure bad is not called by using a pcall wrapper
---   local called = false
---   local function bad_mark() called = true; error("bad") end
---   local ok = pcall(function() return false and bad_mark() end)
---   expect_false("and_does_not_call_rhs_when_left_false", called)
---   expect_true("and_pcall_returns_true_no_error", ok) -- pcall should succeed because expression didn't error
---
---   -- or short-circuits if left is truthy
---   called = false
---   ok = pcall(function() return true or bad_mark() end)
---   expect_false("or_does_not_call_rhs_when_left_truthy", called)
---   expect_true("or_pcall_returns_true_no_error", ok)
--- end
---
--- -- 15) empty-string and zero are truthy (sanity)
--- expect_true("empty_string_is_truthy", not not "")
--- expect_true("zero_is_truthy", not not 0)
---
--- -- 16) chaining with mixed falsey values: first falsy returned
--- expect_eq("and_chain_first_falsy_returned", (1 and "ok" and nil and "later"), nil)
--- expect_eq("or_chain_first_truthy_returned", (nil or false or "first" or "second"), "first")
---
--- -- 17) Logical expressions producing functions / tables, verify returned value identity, not boolean coercion
--- do
---   local t = {}
---   local r = t and {}  -- r is a new table because t truthy
---   expect_true("and_returns_rvalue_not_boolean", type(r) == "table")
--- end
---
--- -- 18) 'not' interaction: not (a or b) vs (not a) and (not b)
--- do
---   local a, b = false, false
---   expect_eq("de_morgan_like", (not (a or b)), ((not a) and (not b)))
---   a, b = false, true
---   expect_eq("de_morgan_like2", (not (a or b)), ((not a) and (not b)))
--- end
---
--- -- 19) Expressions combined with concatenation and arithmetic (precedence checks)
--- do
---   -- check that and/or do not break arithmetic precedence; arithmetic should bind tighter than and/or
---   local res = 1 + 2 and 0 or 5  -- (1+2) and 0 => 0; 0 or 5 => 0
---   expect_eq("arithmetic_before_and_or", res, 0)
--- end
---
--- -- 20) Using boolean expressions as table keys (edge-case)
--- do
---   local t = {}
---   t[true and "k"] = 1
---   expect_eq("boolean_expr_table_key", t["k"], 1)
--- end
---
--- -- 21) 'and' and 'or' with functions returning nil as first result (confirm single-value behavior)
--- do
---   local function ret_nil_then_val() return nil, "second" end
---   local function ret_ok() return "ok" end
---   local v = (ret_nil_then_val() or ret_ok()) -- ret_nil_then_val() yields nil as first -> ret_ok called
---   expect_eq("multi_ret_first_nil_or_calls_rhs", v, "ok")
---   -- show that ret_nil_then_val() as last in arglist would return multiple values, but when used with or it becomes single:
---   local a,b = (ret_nil_then_val() or ret_ok())  -- or yields only "ok"
---   expect_eq("or_single_value_in_assignment_first", a, "ok")
---   expect_is_nil("or_single_value_in_assignment_second", b)
--- end
---
--- -- 22) 'and' with numeric 0 behavior (0 is truthy so should not short-circuit)
--- do
---   local called = false
---   local function mark() called = true; return true end
---   local r = 0 and mark()
---   expect_true("zero_doesnt_shortcircuit", called)
---   expect_eq("zero_and_returns_rhs", r, true)
--- end
---
--- -- 23) long chain stress: many operands to ensure left-to-right evaluation and final value correctness
--- do
---   local expr = nil
---   for i=1,50 do
---     expr = expr or (i % 2 == 0 and false or i)  -- produce first odd number truthy
---   end
---   expect_eq("long_chain_result", expr, 1)
--- end
---
--- -- 24) errors when evaluating LHS indexing before or/and: ensure index error occurs (already tested but add more)
--- do
---   expect_error("index_error_propagates", function()
---     local a = nil
---     local x = a.foo or 1  -- attempts to evaluate a.foo -> error
---   end)
--- end
---
--- -- 25) ensure 'and'/'or' do not coerce to boolean, they return operand values
--- do
---   local v = ("hi" and 0)  -- returns 0, not converted to true/false
---   expect_eq("and_doesnt_coerce_to_boolean", v, 0)
--- end
---
--- -- 26) ensure 'or' returns last operand if all falsey
--- do
---   expect_eq("or_all_falsey_returns_last", (nil or false or nil or false), false)
--- end
---
--- -- 27) Using 'and'/'or' in return statement
--- do
---   local function f1() return nil or "fallback" end
---   local function f2() return "val" and "kept" end
---   expect_eq("return_or", f1(), "fallback")
---   expect_eq("return_and", f2(), "kept")
--- end
---
--- -- 28) short-circuit in chained concatenation (ensure side-effects)
--- do
---   local log_append, get_log = mk_logger()
---   local function A() log_append("A"); return nil end
---   local function B() log_append("B"); return "b" end
---   local res = (A() or B()) .. "X"   -- A() nil -> call B() -> concat
---   expect_eq("concat_with_or_calls_rhs", get_log(), "A,B")
---   expect_eq("concat_result", res, "bX")
--- end
---
+
+-- 10) Behavior in table constructors and field initializers
+do
+  local log_append, get_log = mk_logger()
+  local function E() error("shouldn't evaluate") end
+  local function T() log_append("T"); return "ok" end
+
+  local t = { a = false and E(), b = true or E(), c = nil or T() }
+  expect_eq("table_field_and_shortcircuit", t.a, false)
+  expect_eq("table_field_or_shortcircuit", t.b, true)
+  expect_eq("table_field_or_evaluates_rhs_on_nil", t.c, "ok")
+  expect_eq("table_field_sideeffect", get_log(), "T")
+end
+
+-- 11) Indexing and errors: LHS is evaluated before RHS, and errors propagate appropriately
+do
+  local function idx_t() return nil end
+  local function rhs() return 1 end
+  -- attempting to index nil should cause an error; ensure that error occurs before any possible RHS is evaluated in a chained expression where indexing is on LHS
+  expect_error("index_nil_raises", function()
+    local t = nil
+    -- this will attempt to do (t["a"]).y = rhs()  which errors when evaluating t["a"]
+    local _ = (t["a"]).y and rhs()
+  end)
+end
+
+-- 12) Using and/or with metamethods: metamethods are NOT invoked for 'and'/'or' (they only evaluate operands as values)
+-- (Testing that 'and'/'or' do not call __tostring or similar is hard; test that operands are taken as-is)
+do
+  local mt = {}
+  local o = setmetatable({}, mt)
+  -- __index or __call aren't invoked by 'and'/'or' unless the expression explicitly calls them.
+  -- Just ensure truthiness check is based on the value itself:
+  expect_eq("metatable_object_truthy", (o and "ok"), "ok")
+end
+
+-- 13) Combining with relational operators and mixing types
+do
+  expect_eq("comparisons_and_and_or", (1 < 2 and "yes" or "no"), "yes")
+  expect_eq("comparisons_with_false", (1 > 2 and "yes" or "no"), "no")
+end
+
+-- 14) Short-circuit stops evaluation of function that errors
+do
+  local function good() return true end
+  local function bad() error("bad called") end
+
+  -- and short-circuits if left is false
+  expect_no_error("and_shortcircuit_prevents_call", function() return false and bad() end) -- returns false without calling bad; the expression itself does not error, but our wrapper will return false — so we invert: we expect no error. Adjust:
+  -- Better test: ensure bad is not called by using a pcall wrapper
+  local called = false
+  local function bad_mark() called = true; error("bad") end
+  local ok = pcall(function() return false and bad_mark() end)
+  expect_false("and_does_not_call_rhs_when_left_false", called)
+  expect_true("and_pcall_returns_true_no_error", ok) -- pcall should succeed because expression didn't error
+
+  -- or short-circuits if left is truthy
+  called = false
+  ok = pcall(function() return true or bad_mark() end)
+  expect_false("or_does_not_call_rhs_when_left_truthy", called)
+  expect_true("or_pcall_returns_true_no_error", ok)
+end
+
+-- 15) empty-string and zero are truthy (sanity)
+expect_true("empty_string_is_truthy", not not "")
+expect_true("zero_is_truthy", not not 0)
+
+-- 16) chaining with mixed falsey values: first falsy returned
+expect_eq("and_chain_first_falsy_returned", (1 and "ok" and nil and "later"), nil)
+expect_eq("or_chain_first_truthy_returned", (nil or false or "first" or "second"), "first")
+
+-- 17) Logical expressions producing functions / tables, verify returned value identity, not boolean coercion
+do
+  local t = {}
+  local r = t and {}  -- r is a new table because t truthy
+  expect_true("and_returns_rvalue_not_boolean", type(r) == "table")
+end
+
+-- 18) 'not' interaction: not (a or b) vs (not a) and (not b)
+do
+  local a, b = false, false
+  expect_eq("de_morgan_like", (not (a or b)), ((not a) and (not b)))
+  a, b = false, true
+  expect_eq("de_morgan_like2", (not (a or b)), ((not a) and (not b)))
+end
+
+-- 19) Expressions combined with concatenation and arithmetic (precedence checks)
+do
+  -- check that and/or do not break arithmetic precedence; arithmetic should bind tighter than and/or
+  local res = 1 + 2 and 0 or 5  -- (1+2) and 0 => 0; 0 or 5 => 0
+  expect_eq("arithmetic_before_and_or", res, 0)
+end
+
+-- 20) Using boolean expressions as table keys (edge-case)
+do
+  local t = {}
+  t[true and "k"] = 1
+  expect_eq("boolean_expr_table_key", t["k"], 1)
+end
+
+-- 21) 'and' and 'or' with functions returning nil as first result (confirm single-value behavior)
+do
+  local function ret_nil_then_val() return nil, "second" end
+  local function ret_ok() return "ok" end
+  local v = (ret_nil_then_val() or ret_ok()) -- ret_nil_then_val() yields nil as first -> ret_ok called
+  expect_eq("multi_ret_first_nil_or_calls_rhs", v, "ok")
+  -- show that ret_nil_then_val() as last in arglist would return multiple values, but when used with or it becomes single:
+  local a,b = (ret_nil_then_val() or ret_ok())  -- or yields only "ok"
+  expect_eq("or_single_value_in_assignment_first", a, "ok")
+  expect_is_nil("or_single_value_in_assignment_second", b)
+end
+
+-- 22) 'and' with numeric 0 behavior (0 is truthy so should not short-circuit)
+do
+  local called = false
+  local function mark() called = true; return true end
+  local r = 0 and mark()
+  expect_true("zero_doesnt_shortcircuit", called)
+  expect_eq("zero_and_returns_rhs", r, true)
+end
+
+-- 23) long chain stress: many operands to ensure left-to-right evaluation and final value correctness
+do
+  local expr = nil
+  for i=1,50 do
+    expr = expr or (i % 2 == 0 and false or i)  -- produce first odd number truthy
+  end
+  expect_eq("long_chain_result", expr, 1)
+end
+
+-- 24) errors when evaluating LHS indexing before or/and: ensure index error occurs (already tested but add more)
+do
+  expect_error("index_error_propagates", function()
+    local a = nil
+    local x = a.foo or 1  -- attempts to evaluate a.foo -> error
+  end)
+end
+
+-- 25) ensure 'and'/'or' do not coerce to boolean, they return operand values
+do
+  local v = ("hi" and 0)  -- returns 0, not converted to true/false
+  expect_eq("and_doesnt_coerce_to_boolean", v, 0)
+end
+
+-- 26) ensure 'or' returns last operand if all falsey
+do
+  expect_eq("or_all_falsey_returns_last", (nil or false or nil or false), false)
+end
+
+-- 27) Using 'and'/'or' in return statement
+do
+  local function f1() return nil or "fallback" end
+  local function f2() return "val" and "kept" end
+  expect_eq("return_or", f1(), "fallback")
+  expect_eq("return_and", f2(), "kept")
+end
+
+-- 28) short-circuit in chained concatenation (ensure side-effects)
+do
+  local log_append, get_log = mk_logger()
+  local function A() log_append("A"); return nil end
+  local function B() log_append("B"); return "b" end
+  local res = (A() or B()) .. "X"   -- A() nil -> call B() -> concat
+  expect_eq("concat_with_or_calls_rhs", get_log(), "A,B")
+  expect_eq("concat_result", res, "bX")
+end
+
 local function summary()
   ---- summary ----
   io.write("\n") -- progress line break

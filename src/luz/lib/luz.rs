@@ -71,7 +71,7 @@ pub fn luz_debug_lib(_registry: TableRef) -> LuzObj {
                 let nb_before = (pc - nb_before_pc).max(0) as usize;
                 let nb_after = (pc + nb_after_pc).max(pc) as usize + 1;
                 let scope = runner.scope();
-                let insts = &scope.instructions()[nb_before..nb_after];
+                let insts = &scope.instructions()[nb_before..nb_after.min(scope.instructions().len())];
 
                 let insts_width = (pc + nb_after_pc + 1).to_string().len() + 4;
 

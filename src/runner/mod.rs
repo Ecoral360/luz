@@ -326,7 +326,7 @@ impl<'a> Runner<'a> {
                 LuaOpCode::OP_TEST => {
                     let val = self.get_reg_val(*a)?;
 
-                    if !(val.is_truthy() == *k) {
+                    if val.is_truthy() != *k {
                         return Ok(InstructionResult::Jmp(1));
                     }
                 }

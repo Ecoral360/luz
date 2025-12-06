@@ -15,6 +15,18 @@ use crate::{
 };
 
 pub fn package_lib(registry: TableRef) -> LuzNativeLib {
+    let preload = luz_table! {
+        debug: luz_fn!([0, runner]() {
+            Ok(vec![debug_lib(runner.registry())])
+        }),
+        "luz:test": luz_fn!([0, runner]() {
+            Ok(vec![luz_test_lib(runner.registry())])
+        }),
+        "luz:debug": luz_fn!([0, runner]() {
+            Ok(vec![luz_debug_lib(runner.registry())])
+        }),
+    };
+
     let require_fn = luz_fn!([1, runner](*args) {
         let loaded = runner.registry().borrow().rawget(&LuzObj::str("package.loaded")).as_table_or_err()?;
 
@@ -75,18 +87,6 @@ pub fn package_lib(registry: TableRef) -> LuzNativeLib {
     registry
         .borrow_mut()
         .rawset(LuzObj::str("package.loaded"), loaded);
-
-    let preload = luz_table! {
-        debug: luz_fn!([0, runner]() {
-            Ok(vec![debug_lib(runner.registry())])
-        }),
-        "luz:test": luz_fn!([0, runner]() {
-            Ok(vec![luz_test_lib(runner.registry())])
-        }),
-        "luz:debug": luz_fn!([0, runner]() {
-            Ok(vec![luz_debug_lib(runner.registry())])
-        }),
-    };
 
     registry
         .borrow_mut()

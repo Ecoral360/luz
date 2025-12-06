@@ -1,3 +1,5 @@
+local luzdbg = require("luz:debug")
+
 print("Running Lua if-statement tests...\n")
 
 local pass, fail = 0, 0
@@ -149,6 +151,7 @@ do
   if (a < b) and (b > 2) then
     r = "ok"
   end
+  luzdbg.scope.instructions(20, 20)
   check("if with complex boolean expr", r == "ok")
 end
 
